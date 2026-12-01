@@ -2,12 +2,76 @@ package validate
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"github.com/lcarva/tektor/internal/resolution"
 	"github.com/lcarva/tektor/internal/validator"
 )
+
+func TestAllowRemoteResolversFlag(t *testing.T) {
+	for _, flag := range []string{"", "--allow-remote-resolvers=false", "--allow-remote-resolvers"} {
+		t.Run(fmt.Sprintf("flag=%q", flag), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "no-kubeconfig"))
+			if err := os.Mkdir(".tekton", 0755); err != nil {
+				t.Fatal(err)
+			}
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			pipeline := fmt.Sprintf(`apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: test-pipeline
+spec:
+  tasks:
+    - name: remote-task
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: %s/repo
+          - name: revision
+            value: main
+          - name: pathInRepo
+            value: task.yaml
+`, server.URL)
+			if err := os.WriteFile("pipeline.yaml", []byte(pipeline), 0644); err != nil {
+				t.Fatal(err)
+			}
+			// Cobra stores flag values on the package-level command between calls.
+			if err := ValidateCmd.Flags().Set("allow-remote-resolvers", "false"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { allowRemoteResolvers = false })
+			args := []string{"pipeline.yaml"}
+			if flag != "" {
+				args = append(args, flag)
+			}
+			ValidateCmd.SetArgs(args)
+			err := ValidateCmd.ExecuteContext(context.Background())
+			if flag == "--allow-remote-resolvers" {
+				if errors.Is(err, resolution.ErrRemoteResolversDisabled) || requests.Load() == 0 {
+					t.Fatalf("explicit flag did not enable resolution: %v (requests: %d)", err, requests.Load())
+				}
+			} else {
+				if !errors.Is(err, resolution.ErrRemoteResolversDisabled) || requests.Load() != 0 {
+					t.Fatalf("remote resolution was not blocked: %v (requests: %d)", err, requests.Load())
+				}
+			}
+		})
+	}
+}
 
 func TestValidatePipelineWithPAC(t *testing.T) {
 	// Create a temporary directory for testing

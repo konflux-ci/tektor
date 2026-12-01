@@ -17,6 +17,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	knativeclient "knative.dev/pkg/client/injection/kube/client"
 	"sigs.k8s.io/yaml"
+
+	"github.com/lcarva/tektor/internal/resolution"
 )
 
 // resolveParameterExpressions resolves Tekton parameter expressions like $(params.paramName) with runtime values
@@ -125,6 +127,31 @@ func taskSpecFromPipelineTask(ctx context.Context, pipelineTask v1.PipelineTask,
 		return &pipelineTask.TaskSpec.TaskSpec, nil
 	}
 
+	if pipelineTask.TaskRef == nil {
+		return nil, errors.New("unable to retrieve spec for pipeline task")
+	}
+
+	// Local references do not need remote resolution or a Kubernetes client.
+	if pipelineTask.TaskRef.Resolver == "" && pipelineTask.TaskRef.Name != "" {
+		if dir := taskDirFromContext(ctx); dir != "" {
+			spec, err := findTaskSpecInDir(dir, pipelineTask.TaskRef.Name)
+			if err != nil {
+				return nil, err
+			}
+			if spec != nil {
+				return spec, nil
+			}
+		}
+	}
+
+	if pipelineTask.TaskRef.Resolver != "bundles" && pipelineTask.TaskRef.Resolver != "git" {
+		return nil, errors.New("unable to retrieve spec for pipeline task")
+	}
+	// Check before processing resolver options, reading credentials, or making requests.
+	if !resolution.RemoteResolversAllowed(ctx) {
+		return nil, fmt.Errorf("%s resolver: %w", pipelineTask.TaskRef.Resolver, resolution.ErrRemoteResolversDisabled)
+	}
+
 	resolvedParams := resolveParamsInTaskRefParams(pipelineTask.TaskRef.Params, runtimeParams)
 
 	var err error
@@ -134,7 +161,7 @@ func taskSpecFromPipelineTask(ctx context.Context, pipelineTask v1.PipelineTask,
 		return nil, fmt.Errorf("injecting kube client: %w", err)
 	}
 
-	if pipelineTask.TaskRef != nil && pipelineTask.TaskRef.Resolver == "bundles" {
+	if pipelineTask.TaskRef.Resolver == "bundles" {
 		opts, err := bundleResolverOptions(ctx, resolvedParams)
 		if err != nil {
 			return nil, err
@@ -153,7 +180,7 @@ func taskSpecFromPipelineTask(ctx context.Context, pipelineTask v1.PipelineTask,
 		return &t.Spec, nil
 	}
 
-	if pipelineTask.TaskRef != nil && pipelineTask.TaskRef.Resolver == "git" {
+	if pipelineTask.TaskRef.Resolver == "git" {
 		resolver := git.Resolver{}
 		if err := resolver.Initialize(ctx); err != nil {
 			return nil, fmt.Errorf("initializing git resolver: %w", err)
@@ -170,13 +197,6 @@ func taskSpecFromPipelineTask(ctx context.Context, pipelineTask v1.PipelineTask,
 		}
 
 		return &t.Spec, nil
-	}
-
-	// Fallback: if a local task directory is provided, try to resolve by TaskRef.Name
-	if pipelineTask.TaskRef != nil && pipelineTask.TaskRef.Resolver == "" && pipelineTask.TaskRef.Name != "" {
-		if dir := taskDirFromContext(ctx); dir != "" {
-			return findTaskSpecInDir(dir, pipelineTask.TaskRef.Name)
-		}
 	}
 
 	return nil, errors.New("unable to retrieve spec for pipeline task")

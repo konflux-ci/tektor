@@ -2,9 +2,16 @@ package pac
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/lcarva/tektor/internal/resolution"
 )
 
 func TestResolvePipeline(t *testing.T) {
@@ -66,6 +73,158 @@ spec:
 	}
 	if !contains(resultStr, "name: test-pipeline") {
 		t.Error("result should contain 'name: test-pipeline'")
+	}
+}
+
+// PaC can fetch both Tasks and Pipelines from annotations before the validator
+// sees them. Exercise the actual fetch path against a local server.
+func TestResolvePipelineRunRemoteOptIn(t *testing.T) {
+	const taskYAML = `apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: remote-task
+spec:
+  steps:
+    - name: run
+      image: alpine
+      script: echo hello
+`
+	const pipelineYAML = `apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: remote-pipeline
+spec:
+  tasks:
+    - name: run
+      taskSpec:
+        steps:
+          - name: run
+            image: alpine
+            script: echo hello
+`
+	for _, kind := range []string{"task", "pipeline"} {
+		for _, allow := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/allowed=%t", kind, allow), func(t *testing.T) {
+				t.Chdir(t.TempDir())
+				t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "no-kubeconfig"))
+				if err := os.Mkdir(".tekton", 0755); err != nil {
+					t.Fatal(err)
+				}
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					if kind == "task" {
+						fmt.Fprint(w, taskYAML)
+					} else {
+						fmt.Fprint(w, pipelineYAML)
+					}
+				}))
+				defer server.Close()
+				spec := "  pipelineRef:\n    name: remote-pipeline\n"
+				if kind == "task" {
+					spec = "  pipelineSpec:\n    tasks:\n      - name: run\n        taskRef:\n          name: remote-task\n"
+				}
+				pr := fmt.Sprintf(`apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: test-run
+  annotations:
+    pipelinesascode.tekton.dev/%s: "%s/resource.yaml"
+spec:
+%s`, kind, server.URL, spec)
+				fname := filepath.Join(".tekton", "run.yaml")
+				if err := os.WriteFile(fname, []byte(pr), 0644); err != nil {
+					t.Fatal(err)
+				}
+				ctx := context.Background()
+				if allow {
+					ctx = resolution.WithRemoteResolvers(ctx)
+				}
+				_, err := ResolvePipelineRun(ctx, fname, "test-run", nil)
+				if allow {
+					if err != nil {
+						t.Fatalf("opted-in resolution failed: %v", err)
+					}
+					if requests.Load() == 0 {
+						t.Error("opted-in resolver did not fetch remote resource")
+					}
+				} else {
+					if err == nil || !strings.Contains(err.Error(), "remote resolvers are disabled") {
+						t.Errorf("expected error explaining disabled remote resolution, got %v", err)
+					}
+					if requests.Load() != 0 {
+						t.Errorf("disabled PaC resolver made %d requests", requests.Load())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestResolvePipelineRunLocallyWithoutFetchingAnnotations(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "no-kubeconfig"))
+	if err := os.Mkdir(".tekton", 0755); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	// The unrelated PipelineRun must not trigger annotation fetches either.
+	data := fmt.Sprintf(`apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: selected
+spec:
+  pipelineRef:
+    name: local-pipeline
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: unrelated
+  annotations:
+    pipelinesascode.tekton.dev/task: "%s/task.yaml"
+spec:
+  pipelineRef:
+    name: local-pipeline
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: local-pipeline
+spec:
+  tasks:
+    - name: run
+      taskRef:
+        name: local-task
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: local-task
+spec:
+  steps:
+    - name: run
+      image: alpine
+      script: echo hello
+`, server.URL)
+	fname := filepath.Join(".tekton", "run.yaml")
+	if err := os.WriteFile(fname, []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolvePipelineRun(context.Background(), fname, "selected", nil)
+	if err != nil {
+		t.Fatalf("local resolution failed: %v", err)
+	}
+	if !strings.Contains(string(resolved), "taskSpec:") {
+		t.Errorf("local task was not inlined: %s", resolved)
+	}
+	if requests.Load() != 0 {
+		t.Errorf("disabled PaC resolver made %d requests", requests.Load())
 	}
 }
 

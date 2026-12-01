@@ -28,6 +28,31 @@ Validate a Pipeline and search for referenced Tasks in a local directory tree:
 tektor validate path/to/pipeline.yaml --task-dir path/to/tasks
 ```
 
+### Remote resolvers and untrusted input
+
+Remote resolution is **disabled by default** in both the CLI and the GitHub Action.
+Embedded Tasks, local PaC definitions, and Tasks found with `--task-dir` remain
+available without network resolution. Bundle/git Task references require the
+opt-in below. PaC annotations are not fetched; referenced Tasks and Pipelines
+must instead be available locally. Missing definitions cause validation errors,
+not silently skipped checks.
+
+For trusted input, explicitly enable bundle, git, and PaC annotation resolution:
+
+```bash
+tektor validate path/to/pipeline.yaml --allow-remote-resolvers
+```
+
+This restores the previous remote-resolution behavior, including use of configured
+registry credentials. Resolver URLs and registry references come from the YAML
+being validated (including substituted parameter values). Enabling this option
+allows that input to direct requests using the process's network access and any
+credentials used by the resolvers. It is not a host allow-list or a sandbox.
+
+Do not enable it for untrusted pull-request content on a runner with access to
+internal services or sensitive credentials. See [GitHub Action usage](ACTION-USAGE.md#remote-resolution-and-security)
+for the corresponding Action input and CI guidance.
+
 Future work:
 
 * Verify workspace usage.

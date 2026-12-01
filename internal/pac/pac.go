@@ -21,6 +21,8 @@ import (
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"go.uber.org/zap"
 	"sigs.k8s.io/yaml"
+
+	"github.com/lcarva/tektor/internal/resolution"
 )
 
 /*
@@ -108,13 +110,18 @@ func ResolvePipelineRun(ctx context.Context, fname string, prName string, pacPar
 
 	allTemplates := templates.ReplacePlaceHoldersVariables(enumerateFiles([]string{pacDir}), params)
 
-	// We use github here but since we don't do remotetask we would not care
+	// A provider is required by PaC even when remote resolution is disabled.
 	providerintf := github.New()
 	event := info.NewEvent()
 
-	ropt := &resolve.Opts{RemoteTasks: true}
+	// PaC processes annotations on every PipelineRun in allTemplates, not just
+	// the selected one. Apply the policy before any of those URLs can be fetched.
+	ropt := &resolve.Opts{RemoteTasks: resolution.RemoteResolversAllowed(ctx)}
 	prs, err := resolve.Resolve(ctx, run, run.Clients.Log, providerintf, event, allTemplates, ropt)
 	if err != nil {
+		if !ropt.RemoteTasks {
+			return nil, fmt.Errorf("%w (%v)", err, resolution.ErrRemoteResolversDisabled)
+		}
 		return nil, err
 	}
 	var pr *v1.PipelineRun
