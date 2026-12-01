@@ -2,11 +2,13 @@ package validator
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
 
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/lcarva/tektor/internal/resolution"
 )
 
 func TestResolveParamsInTaskRefParams(t *testing.T) {
@@ -98,7 +100,7 @@ func TestResolveParamsInTaskRefParams(t *testing.T) {
 	}
 }
 
-func TestPipelineValidationWithResolvedPipeline(t *testing.T) {
+func TestPipelineValidationWithResolvedPipelineRequiresRemoteOptIn(t *testing.T) {
 	pipelineYAML := `
 apiVersion: tekton.dev/v1
 kind: Pipeline
@@ -136,15 +138,9 @@ spec:
 
 		err := ValidatePipeline(context.Background(), pipeline, nil)
 
-		// The pipeline should validate successfully since it's already resolved
-		// (parameters are already substituted with actual values)
-		// Note: The git resolver will fail to find the task file, but that's expected
-		// since this is a test with mock data
-		if err != nil {
-			// Check if the error is about the git resolver not finding the task file
-			if !strings.Contains(err.Error(), "error opening file") && !strings.Contains(err.Error(), "file does not exist") {
-				t.Errorf("expected git resolver error but got: %v", err)
-			}
+		// Substituted resolver parameters still require an explicit opt-in.
+		if !errors.Is(err, resolution.ErrRemoteResolversDisabled) {
+			t.Errorf("expected remote resolution to be disabled, got: %v", err)
 		}
 	})
 }

@@ -73,6 +73,49 @@ jobs:
       file-patterns: '**/*.yaml,**/*.yml'
 ```
 
+## Remote Resolution and Security
+
+The `allow-remote-resolvers` input defaults to **`false`**. This disables network
+fetches by the Tekton bundle/git resolvers and by PaC Task/Pipeline annotations,
+including annotations on other PipelineRuns found in `.tekton` during preprocessing.
+Embedded Tasks, PaC definitions already available in `.tekton`, and named Tasks
+found with `task-dir` can still be used. PaC annotation fetching is disabled as a
+whole, including local file paths handled by that mechanism. Bundle/git Task
+references require the opt-in below; missing PaC Task/Pipeline definitions cause
+validation errors, not silently skipped checks.
+As with other validation errors, `fail-on-error: false` reports the errors without
+failing the Action step.
+
+This is a change from the previous behavior, which fetched remote references
+unconditionally. To restore that behavior **for trusted input only**:
+
+```yaml
+- name: Validate trusted Tekton resources
+  uses: ./.github/actions/tektor
+  env:
+    CHANGED_FILES: ${{ steps.changed-files.outputs.all_changed_files }}
+  with:
+    allow-remote-resolvers: true
+    verbose: true
+```
+
+Enabling remote resolution allows URLs and registry references from the input YAML
+and substituted parameters to direct requests using the runner's network access.
+The bundle resolver can use configured registry credentials; credentials are
+selected for the destination registry, not sent indiscriminately to every host.
+The opt-in does not restrict destinations, protocols, or redirects.
+
+Keep this disabled for untrusted PR content, especially on self-hosted runners or
+in `pull_request_target` workflows with secrets or privileged tokens. Do not derive
+the opt-in from PR-controlled data. Even an ephemeral GitHub-hosted runner is not
+a reason to treat arbitrary input as trusted. Use embedded/local definitions for
+untrusted validation, or run opted-in validation only on trusted input with
+appropriately isolated networking and credentials.
+
+This setting controls resource resolution; it is not a general sandbox for running
+PR code. In particular, do not check out and execute a PR's modified copy of this
+Action or its scripts in a privileged workflow.
+
 ## Parameter Support
 
 Tektor supports two types of parameters to customize validation behavior:
@@ -127,6 +170,7 @@ You can use both parameter types together for comprehensive validation:
     pac-params: |
       revision=main
       branch=development
+```
 
 ### Local Task Directory (`task-dir`)
 
@@ -140,7 +184,6 @@ Use `task-dir` to tell Tektor where to recursively search for missing Tasks refe
   with:
     task-dir: ./tasks
     verbose: true
-```
 ```
 
 ### Dynamic Parameter Values

@@ -95,6 +95,11 @@ validate_file() {
         fi
     fi
 
+    # Remote resolution must be explicitly enabled by trusted workflow configuration.
+    if [[ "${TEKTOR_ALLOW_REMOTE_RESOLVERS:-false}" == "true" ]]; then
+        param_args+=("--allow-remote-resolvers")
+    fi
+
     # Execute tektor with parameters and capture output
     local tektor_output
     local tektor_exit_code

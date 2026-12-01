@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/lcarva/tektor/internal/pac"
+	"github.com/lcarva/tektor/internal/resolution"
 	"github.com/lcarva/tektor/internal/validator"
 )
 
@@ -27,9 +28,10 @@ func (e UnsupportedResourceError) Error() string {
 }
 
 var (
-	runtimeParams []string
-	pacParams     []string
-	taskDir       string
+	runtimeParams        []string
+	pacParams            []string
+	taskDir              string
+	allowRemoteResolvers bool
 )
 
 var ValidateCmd = &cobra.Command{
@@ -47,6 +49,9 @@ var ValidateCmd = &cobra.Command{
 			return fmt.Errorf("parsing PaC parameters: %w", err)
 		}
 		ctx := cmd.Context()
+		if allowRemoteResolvers {
+			ctx = resolution.WithRemoteResolvers(ctx)
+		}
 		if taskDir != "" {
 			ctx = validator.WithTaskDir(ctx, taskDir)
 		}
@@ -58,6 +63,7 @@ func init() {
 	ValidateCmd.Flags().StringArrayVar(&runtimeParams, "param", []string{}, "Runtime parameters in format key=value (can be specified multiple times)")
 	ValidateCmd.Flags().StringArrayVar(&pacParams, "pac-param", []string{}, "PaC template parameters in format key=value (can be specified multiple times)")
 	ValidateCmd.Flags().StringVar(&taskDir, "task-dir", "", "Directory to recursively search for missing Tasks referenced by the Pipeline")
+	ValidateCmd.Flags().BoolVar(&allowRemoteResolvers, "allow-remote-resolvers", false, "Allow remote bundle, git, and PaC resolution using network access and configured credentials (trusted input only)")
 }
 
 func parseRuntimeParams(params []string) (map[string]string, error) {

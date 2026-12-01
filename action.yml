@@ -7,6 +7,11 @@ branding:
   color: 'blue'
 
 inputs:
+  allow-remote-resolvers:
+    description: 'Allow remote bundle, git, and PaC resolution using runner network access and credentials. Enable only for trusted input.'
+    required: false
+    default: 'false'
+
   fail-on-error:
     description: 'Whether to fail the action if validation errors are found'
     required: false
@@ -63,5 +68,6 @@ runs:
         TEKTOR_PARAMS: ${{ inputs.params }}
         TEKTOR_PAC_PARAMS: ${{ inputs.pac-params }}
         TEKTOR_TASK_DIR: ${{ inputs.task-dir }}
+        TEKTOR_ALLOW_REMOTE_RESOLVERS: ${{ inputs.allow-remote-resolvers }}
       run: |
         ${{ github.action_path }}/validate.sh
